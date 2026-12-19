@@ -366,6 +366,13 @@ func _test_lag() -> void:
 	check(View.sample(hist, 1.5) == Vector2(5, 0) and View.sample(hist, 0.0) == Vector2.ZERO and View.sample(hist, 9.0) == Vector2(10, 0), "届いた位置の間をつなぐ")
 
 func _test_net() -> void:
+	var n := Net.new()
+	n._role = "host"
+	n._members = {n.token: {}, "b": {"id": 2, "seen": 0.0}}
+	check(not Net.Direct.supported() and not n.all_direct(), "PC版は中継のまま")
+	n.direct.accept("b", {"type": "offer", "sdp": 1, "ice": []})
+	check(n.direct.peers.is_empty(), "こわれた打ち合わせは捨てる")
+	n.free()
 	var h := Net.new()
 	h._role = "host"
 	h._members = {"a": {"id": 1, "name": "a", "cls": "knight", "ready": true, "seen": 0.0}}

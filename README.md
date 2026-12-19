@@ -7,6 +7,9 @@ https://benkyou-no-app.github.io/minna-no-dungeon/
 パソコンのブラウザで開くだけで遊べます（キーボードとマウスが必要です）。
 キャラクターの記録は、そのブラウザの中に保存されます。
 
+ブラウザ版どうしは、PC同士を直接つないで遅れを減らします（部屋を作るときに外せます）。
+直接つなぐと、参加者どうしにIPアドレスが伝わります。つながらない回線では、中継サーバーを使います。
+
 文字は Noto Sans JP（SIL Open Font License、`assets/font/OFL.txt`）を使っています。
 
 

@@ -8,6 +8,7 @@ const Sfx := preload("res://sfx.gd")
 const Menu := preload("res://menu.gd")
 # 公開サーバーは1つの接続につき毎秒10通まで。超えた分は捨てられるので、まとめて送る
 const SEND_RATE := 1.0 / 8.0
+const DIRECT_RATE := 1.0 / 20.0 # 全員と直接つながっていれば、こまめに送る
 
 var net: Node
 var view: Node2D
@@ -40,6 +41,7 @@ var outbox: Array = [] # 次にまとめて送る分
 var remote := {} # ホスト: ほかの人の最後の位置 [位置, 向き, 動いているか, ダッシュ, 階]
 var local_cd := 0.0 # 参加者: 手元で先に見せる攻撃の間隔
 var clock := 0.0
+var snap_time := -9.0 # 参加者: 最後に映した状況の時刻
 var list_time := 0.0
 var shown_state := "play"
 var room_code := ""
@@ -246,10 +248,15 @@ func show_create() -> void:
 	public_check.text = "部屋一覧に出す（外すと招待コードだけで参加）"
 	public_check.button_pressed = true
 	box.add_child(public_check)
+	var direct_check := CheckBox.new()
+	direct_check.text = "直接つないで遅れを減らす（相手にIPアドレスが伝わります）"
+	direct_check.button_pressed = true
+	direct_check.visible = Net.Direct.supported()
+	box.add_child(direct_check)
 	_button(box, "この内容で作る", func():
 		room_max = int(spin.value)
 		_request({"t": "create", "name": name_edit.text, "max": room_max, "pname": pname, "cls": cls,
-			"password": pw_edit.text, "public": public_check.button_pressed}))
+			"password": pw_edit.text, "public": public_check.button_pressed, "direct": direct_check.button_pressed}))
 	_button(box, "もどる", show_title)
 	status_label = _label(box, "", 18, Color(1, 0.8, 0.5))
 
@@ -325,6 +332,8 @@ func show_lobby() -> void:
 		lobby_box.remove_child(c)
 		c.queue_free()
 	_label(lobby_box, "参加者 %d / %d 人" % [members.size(), room_max], 20)
+	if net.allow_direct:
+		_label(lobby_box, "この部屋は直接つなぐ設定です（参加者どうしにIPアドレスが伝わります）", 15, Color(0.75, 0.72, 0.85))
 	var me_ready := false
 	for m in members:
 		var c: Dictionary = Sim.CLASSES.get(m.cls, Sim.CLASSES.knight)
@@ -436,6 +445,8 @@ func _on_message(m: Dictionary) -> void:
 				hud.say(line)
 		"reconnecting":
 			_say("接続が切れました。再接続しています…")
+		"direct":
+			_say("直接つながりました（遅れが少なくなります）")
 		"rehosted":
 			_say("再接続しました")
 		"reconnected":
@@ -493,6 +504,7 @@ func _enter_game() -> void:
 	my_warp = -1
 	remote.clear()
 	view.delay = 0.0 if my_id == 1 else View.DELAY
+	snap_time = -9.0
 	shown_state = "play"
 	hud.feed.clear()
 	hud.code = room_code
@@ -512,16 +524,24 @@ func _queue_input(item: Array) -> void:
 	outbox.append(item)
 
 func _flush(delta: float, snap: Variant) -> void:
+	var direct: bool = net.all_direct()
+	var rate := DIRECT_RATE if direct else SEND_RATE
 	send_time += delta
-	if send_time < SEND_RATE:
+	if send_time < rate:
 		return
-	send_time = minf(send_time - SEND_RATE, SEND_RATE)
+	send_time = minf(send_time - rate, rate)
 	var items := outbox
-	if snap != null:
-		items = [{"snap": snap}] + outbox # 画面の切り替えがあるので状況を先に
 	outbox = []
-	if net.is_open and not items.is_empty() and (my_id > 1 or members.size() > 1):
-		net.send({"t": "h" if my_id > 1 else "a", "d": Net.pack({"b": items})})
+	if not net.is_open or not (my_id > 1 or members.size() > 1):
+		return
+	var kind := "h" if my_id > 1 else "a"
+	if snap != null:
+		if direct: # 状況は、遅れて届くくらいなら捨てる道で送る
+			net.send({"t": kind, "fast": true, "d": Net.pack({"b": [{"snap": snap}]})})
+		else:
+			items = [{"snap": snap}] + items # 画面の切り替えがあるので状況を先に
+	if not items.is_empty():
+		net.send({"t": kind, "d": Net.pack({"b": items})})
 
 ## ほかの人のキャラを、届いた位置へなめらかに近づける
 func _step_remote(delta: float) -> void:
@@ -590,6 +610,10 @@ func _on_host_data(d: Variant) -> void:
 		for e in d.ev:
 			_event(e)
 	if d.has("snap"):
+		var t: float = d.snap.get("t", 0.0)
+		if t < snap_time and snap_time - t < 2.0: # 追い越されて届いた古い状況
+			return
+		snap_time = t
 		_apply(d.snap)
 
 func _apply(s: Dictionary) -> void:
@@ -787,6 +811,8 @@ func _physics_process(delta: float) -> void:
 			hero_wait = 1.0
 			_queue(["hero", hero])
 	clock += delta
+	if my_id > 1 and view.delay > 0.0: # 直接つながると遅れが減るので、映す時刻を今に近づける
+		view.delay = move_toward(view.delay, View.DIRECT_DELAY if net.all_direct() else View.DELAY, delta * 0.1)
 	if screen != "game":
 		if screen == "lobby":
 			_flush(delta, null)

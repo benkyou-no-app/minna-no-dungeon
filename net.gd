@@ -7,6 +7,7 @@ signal connected
 signal disconnected(reason: String)
 signal message(msg: Dictionary)
 
+const Direct := preload("res://direct.gd")
 const DEFAULT_URL := "wss://broker.emqx.io:8084/mqtt"
 const CLASSES := ["knight", "archer", "mage", "thief", "priest"]
 const BEAT := 2.0 # 生きている合図を送る間隔
@@ -17,6 +18,9 @@ const LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # 招待コード用(I O 0 1
 const LIST_LOST := 9.0
 const MAX_PACKET := 200000
 
+var direct := Direct.new()
+var allow_direct := false # この部屋で直接つないでよいか
+var _sig_retry := 0.0
 var space := "minnanodungeon-v2" # このゲーム用の置き場所。テストでは変える
 var ws: WebSocketPeer = null
 var is_open := false
@@ -60,6 +64,33 @@ static func room_code() -> String:
 static func hash_password(room: String, password: String) -> String:
 	return (room + ":" + password).sha256_text() if password != "" else ""
 
+func _init() -> void:
+	direct.outgoing.connect(_send_signal)
+	direct.received.connect(_on_direct)
+	direct.opened.connect(func(_key): message.emit({"t": "direct"}))
+
+## 全員と直接つながっているか(送る回数を増やしてよいか)
+func all_direct() -> bool:
+	if _role == "member":
+		return direct.is_open("host")
+	if _role != "host" or _members.size() < 2:
+		return false
+	return _members.keys().all(func(k): return k == token or direct.is_open(k))
+
+func _send_signal(key: String, data: Dictionary) -> void:
+	if _role == "member":
+		_publish("r/%s/h" % _room, {"t": "sig", "from": token, "v": data})
+	elif _role == "host":
+		_publish("r/%s/m/%s" % [_room, key], {"t": "sig", "v": data})
+
+func _on_direct(key: String, text: String) -> void:
+	if _role == "member" and key == "host":
+		_heard = _clock
+		message.emit({"t": "msg", "d": text})
+	elif _role == "host" and _members.has(key):
+		_members[key].seen = _clock
+		message.emit({"t": "from", "from": _members[key].id, "d": text})
+
 func connect_to(url: String) -> void:
 	close()
 	token = Crypto.new().generate_random_bytes(8).hex_encode()
@@ -93,6 +124,8 @@ func close() -> void:
 		ws.poll()
 	ws = null
 	is_open = false
+	direct.clear()
+	allow_direct = false
 	_role = ""
 	_room = ""
 	_rejoin = 0
@@ -120,6 +153,7 @@ func send(msg: Dictionary) -> void:
 			_password = hash_password(_room, str(msg.get("password", "")))
 			_next_id = 2
 			_members.clear()
+			allow_direct = msg.get("direct", false) == true and Direct.supported()
 			_info = {"name": _clean(msg.get("name"), 16, "ダンジョン"), "max": clampi(int(msg.get("max", 4)), 1, 8), "playing": false}
 			_members[token] = {"id": 1, "name": _clean(msg.get("pname"), 8, "ぼうけん者"), "cls": _cls(msg.get("cls")), "seen": _clock, "ready": true}
 			_subscribe(["r/%s/h" % _room])
@@ -161,11 +195,16 @@ func send(msg: Dictionary) -> void:
 			elif _role == "host":
 				_chat(_members[token].name, text)
 		"h":
-			if _role == "member":
+			if _role == "member" and not direct.send("host", msg.d):
 				_publish("r/%s/h" % _room, {"t": "h", "from": token, "d": msg.d})
 		"a":
 			if _role == "host" and _members.size() > 1:
-				_publish("r/%s/a" % _room, {"t": "msg", "d": msg.d})
+				var relay := false # 直接送れない人が1人でもいれば、中継にも出す
+				for k in _members:
+					if k != token and not direct.send(k, msg.d, msg.get("fast", false)):
+						relay = true
+				if relay:
+					_publish("r/%s/a" % _room, {"t": "msg", "d": msg.d})
 
 # ---------- 届いたものの処理 ----------
 
@@ -229,7 +268,7 @@ func _on_member_message(m: Dictionary) -> void:
 					return
 				_members[from] = {"id": _next_id, "name": _clean(m.get("pname"), 8, "ぼうけん者"), "cls": _cls(m.get("cls")), "seen": _clock, "ready": false}
 				_next_id += 1
-			_publish(reply, {"t": "joined", "you": _members[from].id, "room": _room, "name": _info.name, "max": _info.max})
+			_publish(reply, {"t": "joined", "you": _members[from].id, "room": _room, "name": _info.name, "max": _info.max, "direct": allow_direct})
 			_members_changed()
 		"ready":
 			if _members.has(from):
@@ -242,7 +281,11 @@ func _on_member_message(m: Dictionary) -> void:
 				var text := _clean(m.get("text"), 60, "")
 				if text != "":
 					_chat(_members[from].name, text)
+		"sig":
+			if _members.has(from) and allow_direct:
+				direct.accept(from, m.get("v"))
 		"leave":
+			direct.drop(from)
 			if _members.erase(from):
 				_members_changed()
 		"ping":
@@ -256,9 +299,16 @@ func _on_member_message(m: Dictionary) -> void:
 func _on_host_message(m: Dictionary) -> void:
 	_heard = _clock
 	match m.get("t"):
+		"sig":
+			if _role == "member" and allow_direct:
+				direct.accept("host", m.get("v"))
 		"joined":
 			if _role == "joining":
 				_role = "member"
+				allow_direct = m.get("direct") == true and Direct.supported()
+				if allow_direct and not direct.is_open("host"):
+					_sig_retry = 0.0
+					direct.offer("host")
 				_seen_members = ""
 				if _rejoin > 0: # 再接続できた
 					_rejoin = 0
@@ -283,7 +333,7 @@ func _on_host_message(m: Dictionary) -> void:
 					_seen_members = key
 					message.emit({"t": "members", "list": list})
 		"msg":
-			if _role == "member" and m.get("d") is String:
+			if _role == "member" and m.get("d") is String and not direct.is_fresh("host"):
 				message.emit({"t": "msg", "d": m.d})
 		"chat":
 			if _role == "member":
@@ -432,6 +482,13 @@ func _send_connect() -> void:
 
 func _process(delta: float) -> void:
 	_clock += delta
+	direct.poll(delta)
+	# 打ち合わせが届かなかったときは、何回か誘い直す
+	if _role == "member" and allow_direct and is_open and not direct.is_open("host"):
+		_sig_retry += delta
+		if _sig_retry > 12.0:
+			_sig_retry = 0.0
+			direct.offer("host")
 	if ws == null:
 		if _rejoin_at >= 0.0 and _clock >= _rejoin_at:
 			_rejoin_at = -1.0
@@ -542,6 +599,7 @@ func _tick(delta: float) -> void:
 			var gone := _members.keys().filter(func(k): return k != token and _clock - _members[k].seen > MEMBER_LOST)
 			for k in gone:
 				_members.erase(k)
+				direct.drop(k)
 			if not gone.is_empty():
 				_members_changed()
 		"member":

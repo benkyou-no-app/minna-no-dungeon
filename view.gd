@@ -3,6 +3,7 @@ extends Node2D
 
 const T := Dungeon.T
 const DELAY := 0.2 # 参加者は少しだけ前の様子を映して、届く間隔のむらを隠す
+const DIRECT_DELAY := 0.09
 
 class Actor extends Node2D:
 	var tex: Texture2D
