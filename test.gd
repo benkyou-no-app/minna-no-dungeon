@@ -23,6 +23,7 @@ func _ready() -> void:
 	_test_boss()
 	_test_play()
 	_test_net()
+	_test_lag()
 	print("テスト %d 件 / 失敗 %d 件" % [count, fails])
 	get_tree().quit(1 if fails > 0 else 0)
 
@@ -347,6 +348,22 @@ func _test_play() -> void:
 	check(bad == 0, "敵が壁にめり込んだ回数: %d" % bad)
 	check(biggest < 12000, "送るデータが大きすぎる: %d" % biggest)
 	print("1回の計算の最長 %.1f ms / 送るデータ最大 %d バイト" % [usec / 1000.0, biggest])
+
+func _test_lag() -> void:
+	var sim := _arena(["knight"])
+	var p: Dictionary = sim.players[1]
+	p.cd = 0.0
+	for i in 3: # 通信でまとまって届いた3回分
+		sim.request_attack(1, Vector2.RIGHT)
+	var swings := 0
+	for i in 90:
+		sim.step(1.0 / 60.0)
+		swings += sim.events.filter(func(e): return e.k == "swing").size()
+		sim.events.clear()
+	check(swings == 3, "まとまって届いた攻撃も順に出る: %d" % swings)
+	var hist := [[1.0, Vector2(0, 0)], [2.0, Vector2(10, 0)]]
+	var View := load("res://view.gd")
+	check(View.sample(hist, 1.5) == Vector2(5, 0) and View.sample(hist, 0.0) == Vector2.ZERO and View.sample(hist, 9.0) == Vector2(10, 0), "届いた位置の間をつなぐ")
 
 func _test_net() -> void:
 	var h := Net.new()

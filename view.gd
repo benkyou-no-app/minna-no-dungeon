@@ -2,6 +2,7 @@ extends Node2D
 ## ゲーム画面の描画。届いた状況(snapshot)を表示するだけで、進行は決めない。
 
 const T := Dungeon.T
+const DELAY := 0.2 # 参加者は少しだけ前の様子を映して、届く間隔のむらを隠す
 
 class Actor extends Node2D:
 	var tex: Texture2D
@@ -10,6 +11,7 @@ class Actor extends Node2D:
 	var d: Array = []
 	var t := 0.0
 	var moving := false
+	var hist: Array = [] # [ホストの時刻, 位置]
 
 	func _draw() -> void:
 		var bob := 0.0
@@ -94,6 +96,8 @@ var my_id := 1
 var my_pos := Vector2.ZERO
 var built := ""
 var time := 0.0
+var delay := 0.0 # 0 なら(部屋を作った人)そのまま映す
+var offset := INF # 自分の時計とホストの時計の差
 var shake := 0.0
 var torch_lights: Array = []
 var player_lights := {}
@@ -151,6 +155,7 @@ func _image(i: int) -> Image:
 func clear() -> void:
 	built = ""
 	snap = {}
+	offset = INF
 	for n in actors.values():
 		n.queue_free()
 	actors.clear()
@@ -238,6 +243,17 @@ func _shade(h: int, a: float) -> Image:
 	return img
 
 func apply(s: Dictionary) -> void:
+	if delay > 0.0 and s.has("t"):
+		var off: float = _now() - s.t
+		# 早く届いたものに合わせる。大きくずれたら合わせ直す
+		var keep := offset
+		if keep == INF or off < keep or off - keep > 1.0:
+			keep = off
+		else:
+			keep += (off - keep) * 0.02
+		if built != "%d/%d" % [s.seed, s.floor]:
+			_build_map(s.seed, s.floor)
+		offset = keep
 	snap = s
 	if built != "%d/%d" % [s.seed, s.floor]:
 		_build_map(s.seed, s.floor)
@@ -248,6 +264,7 @@ func apply(s: Dictionary) -> void:
 		var a := _actor(key, "player", Sim.CLASSES[p[7]].tile, p[1])
 		a.d = p
 		a.target = p[1]
+		_remember(a, p[1])
 		if not player_lights.has(key):
 			var mine: bool = p[0] == my_id
 			player_lights[key] = _light(p[1], Color(1.0, 0.93, 0.8), 95 if mine else 60, 0.5 if mine else 0.15, light_root)
@@ -257,6 +274,7 @@ func apply(s: Dictionary) -> void:
 		var a := _actor(key, e[1], Sim.ENEMIES[e[1]].tile, e[2])
 		a.d = e
 		a.target = e[2]
+		_remember(a, e[2])
 	for key in actors.keys():
 		if not seen.has(key):
 			actors[key].queue_free()
@@ -264,6 +282,27 @@ func apply(s: Dictionary) -> void:
 			if player_lights.has(key):
 				player_lights[key].queue_free()
 				player_lights.erase(key)
+
+func _now() -> float:
+	return Time.get_ticks_usec() / 1000000.0
+
+func _remember(a: Actor, pos: Vector2) -> void:
+	if delay <= 0.0 or not snap.has("t"):
+		return
+	if not a.hist.is_empty() and a.hist[-1][1].distance_to(pos) > 60.0: # 瞬間移動
+		a.hist.clear()
+	a.hist.append([snap.t, pos])
+	if a.hist.size() > 12:
+		a.hist.pop_front()
+
+## hist の中の時刻 t の位置
+static func sample(hist: Array, t: float) -> Vector2:
+	for i in range(hist.size() - 1, 0, -1):
+		var a: Array = hist[i - 1]
+		var b: Array = hist[i]
+		if t >= a[0]:
+			return a[1].lerp(b[1], clampf((t - a[0]) / maxf(0.001, b[0] - a[0]), 0.0, 1.0))
+	return hist[0][1]
 
 func _actor(key: String, kind: String, tile: int, pos: Vector2) -> Actor:
 	if not actors.has(key):
@@ -344,8 +383,12 @@ func update(delta: float) -> void:
 		if mine:
 			goal = my_pos
 		a.moving = a.kind == "player" and (a.d[11] or a.position.distance_to(goal) > 1.0)
-		if mine or a.position.distance_to(goal) > 60.0:
+		if mine or a.position.distance_to(goal) > 60.0 and a.hist.is_empty():
 			a.position = goal
+		elif not a.hist.is_empty():
+			var before := a.position
+			a.position = sample(a.hist, _now() - offset - delay)
+			a.moving = a.kind == "player" and (a.d[11] or before.distance_to(a.position) > 0.1)
 		else:
 			a.position = a.position.lerp(goal, k)
 		a.queue_redraw()
@@ -426,6 +469,8 @@ func _draw_glow(c: CanvasItem) -> void:
 	for b in snap.b:
 		var pos: Vector2 = b[2]
 		var vel: Vector2 = b[3]
+		if delay > 0.0 and snap.has("t"): # 次が届くまで、弾は飛ばし続ける
+			pos += vel * clampf(_now() - offset - delay - snap.t, -0.1, 0.1)
 		match b[1]:
 			"arrow":
 				var d := vel.normalized()

@@ -6,7 +6,8 @@ const View := preload("res://view.gd")
 const Hud := preload("res://hud.gd")
 const Sfx := preload("res://sfx.gd")
 const Menu := preload("res://menu.gd")
-const SEND_RATE := 1.0 / 15.0
+# 公開サーバーは1つの接続につき毎秒10通まで。超えた分は捨てられるので、まとめて送る
+const SEND_RATE := 1.0 / 8.0
 
 var net: Node
 var view: Node2D
@@ -35,6 +36,10 @@ var dash_time := 0.0
 var dash_cd := 0.0
 var dash_dir := Vector2.ZERO
 var send_time := 0.0
+var outbox: Array = [] # 次にまとめて送る分
+var remote := {} # ホスト: ほかの人の最後の位置 [位置, 向き, 動いているか, ダッシュ, 階]
+var local_cd := 0.0 # 参加者: 手元で先に見せる攻撃の間隔
+var clock := 0.0
 var list_time := 0.0
 var shown_state := "play"
 var room_code := ""
@@ -180,6 +185,8 @@ func _field(box: Control, caption: String, value: String, max_len: int) -> LineE
 
 func show_title(message := "") -> void:
 	net.close()
+	outbox.clear()
+	remote.clear()
 	sim = null
 	view.clear()
 	var box := _clear_screen("title")
@@ -484,12 +491,60 @@ func _host_start() -> void:
 func _enter_game() -> void:
 	_clear_screen("game")
 	my_warp = -1
+	remote.clear()
+	view.delay = 0.0 if my_id == 1 else View.DELAY
 	shown_state = "play"
 	hud.feed.clear()
 	hud.code = room_code
 	hud.profile = hero
 
+## まとめて送るものに加える
+func _queue(item: Variant) -> void:
+	outbox.append(item)
+
+## 参加者の位置は、次に届くまで新しいものに置き換える
+func _queue_input(item: Array) -> void:
+	for i in outbox.size():
+		if outbox[i][0] == "i":
+			item[4] = item[4] or outbox[i][4]
+			outbox[i] = item
+			return
+	outbox.append(item)
+
+func _flush(delta: float, snap: Variant) -> void:
+	send_time += delta
+	if send_time < SEND_RATE:
+		return
+	send_time = minf(send_time - SEND_RATE, SEND_RATE)
+	var items := outbox
+	if snap != null:
+		items = [{"snap": snap}] + outbox # 画面の切り替えがあるので状況を先に
+	outbox = []
+	if net.is_open and not items.is_empty() and (my_id > 1 or members.size() > 1):
+		net.send({"t": "h" if my_id > 1 else "a", "d": Net.pack({"b": items})})
+
+## ほかの人のキャラを、届いた位置へなめらかに近づける
+func _step_remote(delta: float) -> void:
+	for id in remote.keys():
+		if not sim.players.has(id):
+			remote.erase(id)
+			continue
+		var r: Array = remote[id]
+		var p: Dictionary = sim.players[id]
+		var goal: Vector2 = r[0]
+		var dist: float = p.pos.distance_to(goal)
+		var next: Vector2 = goal if dist > 40.0 else p.pos.move_toward(goal, maxf(p.stats.spd, dist * 7.0) * delta)
+		if sim.dg.blocked(next, Sim.PR - 0.5): # 角を曲がるとき
+			next = goal
+		sim.set_input(id, next, r[1], r[2] or dist > 1.0, r[3], r[4])
+		r[3] = false
+
 func _on_client_data(from: int, d: Variant) -> void:
+	if d is Dictionary and d.get("b") is Array:
+		for x in d.b:
+			if not (x is Dictionary):
+				_on_client_data(from, x)
+		return
 	if sim == null or not (d is Array) or d.is_empty():
 		return
 	if d[0] is String and d[0] == "hero" and d.size() == 2 and d[1] is Dictionary:
@@ -499,14 +554,16 @@ func _on_client_data(from: int, d: Variant) -> void:
 		heroes[from] = Hero.sanitize(d[1], found[0].cls)
 		if screen == "game":
 			sim.set_hero(from, heroes[from])
-		net.send({"t": "a", "d": Net.pack({"ok": from})})
+		_queue({"ok": from})
 		return
 	if screen != "game":
 		return
 	if d[0] == "i" and d.size() == 6 and d[1] is Vector2 and d[2] is Vector2 and d[3] is bool and d[4] is bool and d[5] is int:
-		sim.set_input(from, d[1], d[2], d[3], d[4], d[5])
+		if d[1].is_finite():
+			var dash: bool = d[4] or (remote.has(from) and remote[from][3])
+			remote[from] = [d[1], d[2], d[3], dash, d[5]]
 	elif d[0] == "a" and d.size() == 2 and d[1] is Vector2:
-		sim.attack(from, d[1])
+		sim.request_attack(from, d[1])
 	elif d[0] == "s" and d.size() == 4 and d[1] is int and d[2] is Vector2 and d[3] is Vector2:
 		sim.skill(from, d[1], d[2], d[3])
 	elif d[0] == "c" and d.size() == 2 and d[1] is Array:
@@ -514,6 +571,11 @@ func _on_client_data(from: int, d: Variant) -> void:
 
 func _on_host_data(d: Variant) -> void:
 	if not (d is Dictionary):
+		return
+	if d.get("b") is Array:
+		for x in d.b:
+			if x is Dictionary and not x.has("b"):
+				_on_host_data(x)
 		return
 	if d.get("ok") == my_id:
 		hero_ok = true
@@ -574,8 +636,9 @@ func _event(e: Dictionary) -> void:
 			if menu:
 				menu.note.text = e.text
 		return
-	view.fx(e)
-	sfx.play(e.k)
+	if not (sim == null and e.get("o") == my_id): # 自分の攻撃はもう手元で見せた
+		view.fx(e)
+		sfx.play(e.k)
 	if e.k == "level":
 		hud.say("%s がレベル%dになった" % [e.name, e.n])
 	elif e.k == "msg":
@@ -655,13 +718,13 @@ func _send_command(cmd: Array) -> void:
 	if sim:
 		sim.command(my_id, cmd)
 	else:
-		net.send({"t": "h", "d": Net.pack(["c", cmd])})
+		_queue(["c", cmd])
 
 func _use_skill(index: int, aim: Vector2, target: Vector2) -> void:
 	if sim:
 		sim.skill(my_id, index, aim, target)
 	else:
-		net.send({"t": "h", "d": Net.pack(["s", index, aim, target])})
+		_queue(["s", index, aim, target])
 
 ## 押した瞬間だけ true
 func _tapped(key: int, down: bool) -> bool:
@@ -686,7 +749,7 @@ func _sync_heroes(delta: float) -> void:
 		if p.id == my_id:
 			_take_hero(p.prof.duplicate(true))
 		else:
-			net.send({"t": "a", "d": Net.pack({"me": [p.id, p.prof]})})
+			_queue({"me": [p.id, p.prof.duplicate(true)]})
 
 # ---------- 毎フレーム ----------
 
@@ -722,29 +785,31 @@ func _physics_process(delta: float) -> void:
 		hero_wait -= delta
 		if hero_wait <= 0.0:
 			hero_wait = 1.0
-			net.send({"t": "h", "d": Net.pack(["hero", hero])})
+			_queue(["hero", hero])
+	clock += delta
 	if screen != "game":
+		if screen == "lobby":
+			_flush(delta, null)
 		return
 	var me := _me()
 	if not me.is_empty():
 		_control(me, delta)
-	send_time += delta
-	var send_now := send_time >= SEND_RATE
-	if send_now:
-		send_time = fmod(send_time, SEND_RATE)
+	var snap: Variant = null
 	if sim:
+		_step_remote(delta)
 		sim.step(delta)
 		var s := sim.snapshot()
+		s["t"] = clock
 		if not sim.events.is_empty():
 			var ev := sim.events.duplicate()
 			sim.events.clear()
-			net.send({"t": "a", "d": Net.pack({"ev": ev})})
+			_queue({"ev": ev})
 			for e in ev:
 				_event(e)
-		if send_now and members.size() > 1:
-			net.send({"t": "a", "s": 1, "d": Net.pack({"snap": s})})
 		_apply(s)
 		_sync_heroes(delta)
+		snap = s
+	_flush(delta, snap)
 	if menu:
 		menu_safe_time += delta
 		if menu_safe_time >= 0.5:
@@ -837,17 +902,15 @@ func _control(me: Array, delta: float) -> void:
 		if attacking:
 			sim.attack(my_id, aim)
 	else:
-		if started_dash or send_time + delta >= SEND_RATE:
-			net.send({"t": "h", "d": Net.pack(["i", my_pos, aim, moving, started_dash, my_warp])})
-		if attacking:
-			bot_attack_wait -= delta
-			if bot_attack_wait <= 0.0:
-				bot_attack_wait = 0.1
-				net.send({"t": "h", "d": Net.pack(["a", aim])})
-		else:
-			bot_attack_wait = 0.0
-
-var bot_attack_wait := 0.0
+		_queue_input(["i", my_pos, aim, moving, started_dash, my_warp])
+		local_cd = maxf(0.0, local_cd - delta)
+		if attacking and local_cd <= 0.0 and not down and view.snap.state == "play":
+			local_cd = Sim.CLASSES[me[7]].cd
+			_queue(["a", aim])
+			# 返事を待たずに、振った様子と音を出す
+			var kind: String = {"archer": "shoot", "mage": "cast", "priest": "cast"}.get(me[7], "swing")
+			view.fx({"k": kind, "p": my_pos, "d": aim, "big": false})
+			sfx.play(kind)
 
 # ---------- 自動テスト用の自動プレイヤー ----------
 # --bot host|join  --wait 人数  --seconds 秒  --shot 保存先

@@ -17,7 +17,7 @@ const LETTERS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" # 招待コード用(I O 0 1
 const LIST_LOST := 9.0
 const MAX_PACKET := 200000
 
-var space := "minnanodungeon-v1" # このゲーム用の置き場所。テストでは変える
+var space := "minnanodungeon-v2" # このゲーム用の置き場所。テストでは変える
 var ws: WebSocketPeer = null
 var is_open := false
 var token := ""

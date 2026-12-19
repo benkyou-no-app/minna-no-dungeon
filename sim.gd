@@ -247,21 +247,36 @@ func attack(id: int, dir: Vector2) -> void:
 	match p.cls:
 		"archer":
 			_add_bullet(p.pos, dir * 220.0, "arrow", dmg, 1.1, {"owner": id})
-			events.append({"k": "shoot", "p": p.pos})
+			events.append({"k": "shoot", "p": p.pos, "o": id})
 		"mage":
 			_add_bullet(p.pos, dir * 140.0, "fire", dmg, 1.3, {"owner": id, "elem": "fire"})
-			events.append({"k": "cast", "p": p.pos})
+			events.append({"k": "cast", "p": p.pos, "o": id})
 		"priest":
 			_add_bullet(p.pos, dir * 170.0, "holy", dmg, 1.0, {"owner": id, "elem": "holy"})
-			events.append({"k": "cast", "p": p.pos})
+			events.append({"k": "cast", "p": p.pos, "o": id})
 		_:
-			events.append({"k": "swing", "p": p.pos, "d": dir, "big": p.combo == 3})
+			events.append({"k": "swing", "p": p.pos, "d": dir, "big": p.combo == 3, "o": id})
 			var reach := 24.0 if p.cls == "knight" else 18.0
 			_cone(p, dir, reach + (6.0 if p.combo == 3 else 0.0), 0.3, dmg, 150.0, {})
 			# 剣は敵の弾も打ち落とす
 			for b in bullets.duplicate():
 				if b.kind == "orb" and b.pos.distance_to(p.pos + dir * 14.0) < 16.0:
 					bullets.erase(b)
+
+## 通信で届いた攻撃。まとまって届いても捨てないように、次に振れるまで取っておく
+func request_attack(id: int, dir: Vector2) -> void:
+	if not players.has(id) or state != "play":
+		return
+	var p: Dictionary = players[id]
+	var wants: Array = p.get("wants", [])
+	if p.down:
+		return
+	if p.cd > 0.0 or not wants.is_empty():
+		if wants.size() < 2:
+			wants.append(dir)
+		p.wants = wants
+	else:
+		attack(id, dir)
 
 ## スキル(0,1)と必殺技(2)
 func skill(id: int, index: int, dir: Vector2, target: Vector2) -> void:
@@ -510,6 +525,10 @@ func step(dt: float) -> void:
 		return
 	for p in players.values():
 		p.cd = maxf(0.0, p.cd - dt)
+		if p.down:
+			p.erase("wants")
+		elif p.cd <= 0.0 and not p.get("wants", []).is_empty():
+			attack(p.id, p.wants.pop_front())
 		p.inv = maxf(0.0, p.inv - dt)
 		p.swing = maxf(0.0, p.swing - dt)
 		p.combo_time = maxf(0.0, p.combo_time - dt)
