@@ -1,5 +1,15 @@
 # みんなのダンジョン
 
+## ブラウザで遊ぶ
+
+https://benkyou-no-app.github.io/minna-no-dungeon/
+
+パソコンのブラウザで開くだけで遊べます（キーボードとマウスが必要です）。
+キャラクターの記録は、そのブラウザの中に保存されます。
+
+文字は Noto Sans JP（SIL Open Font License、`assets/font/OFL.txt`）を使っています。
+
+
 部屋一覧から参加する協力ダンジョン探索ゲーム（Godot 4.8、最大8人）。
 
 ## 進み具合（仕様書の段階）

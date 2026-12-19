@@ -349,6 +349,16 @@ func _test_play() -> void:
 	print("1回の計算の最長 %.1f ms / 送るデータ最大 %d バイト" % [usec / 1000.0, biggest])
 
 func _test_net() -> void:
+	var h := Net.new()
+	h._role = "host"
+	h._members = {"a": {"id": 1, "name": "a", "cls": "knight", "ready": true, "seen": 0.0}}
+	h._public = false
+	check(h._start_rejoin() and h._role == "rejoin" and h._hosting and h._members.size() == 1, "部屋を作った側は参加者を残してつなぎ直す")
+	h._resume_room()
+	check(h._role == "host" and h._rejoin == 0, "つなぎ直すと同じ部屋に戻る")
+	h._role = "list"
+	check(not h._start_rejoin(), "部屋の外ではつなぎ直さない")
+	h.free()
 	var c := Net.room_code()
 	check(c.length() == 6 and Net._valid_code(c), "招待コードは6文字")
 	check(Net.hash_password(c, "") == "" and Net.hash_password(c, "a") != Net.hash_password(c, "b"), "パスワードは区別される")

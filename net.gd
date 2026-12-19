@@ -26,6 +26,7 @@ var code := "" # 自分が部屋を作るときの招待コード
 var _url := ""
 var _rejoin := 0 # 残りの再接続回数(0 なら再接続中ではない)
 var _rejoin_at := -1.0
+var _hosting := false # 入り直すのが部屋を作った人かどうか
 var _password := "" # ホスト: 部屋のパスワード(ハッシュ)
 var _public := true
 var _chat_time := {} # ホスト: token -> 最後の発言
@@ -465,10 +466,11 @@ func _process(delta: float) -> void:
 	elif st == WebSocketPeer.STATE_CLOSED:
 		_fail("サーバーとの接続が切れました" if is_open else "サーバーにつながりませんでした")
 
-## 参加者の接続が切れたら、同じ席に入り直す
+## 接続が切れたら入り直す。参加者は同じ席へ、部屋を作った人は同じ部屋を続ける
 func _start_rejoin() -> bool:
-	if _role == "member":
+	if _role == "member" or _role == "host":
 		_rejoin = REJOIN_TRIES
+		_hosting = _role == "host"
 		message.emit({"t": "reconnecting"})
 	if _rejoin <= 0:
 		return false
@@ -494,7 +496,9 @@ func _on_packet(type: int, body: PackedByteArray) -> void:
 		if body.size() == 2 and body[1] == 0:
 			is_open = true
 			_ping = 0.0
-			if _role == "rejoin":
+			if _role == "rejoin" and _hosting:
+				_resume_room()
+			elif _role == "rejoin":
 				_role = "joining"
 				_rejoin = maxi(_rejoin, 1)
 				_heard = _clock
@@ -511,6 +515,15 @@ func _on_packet(type: int, body: PackedByteArray) -> void:
 		var start := 2 + n + (2 if type & 6 else 0)
 		if start <= body.size():
 			_on_publish(body.slice(2, 2 + n).get_string_from_utf8(), body.slice(start))
+
+func _resume_room() -> void:
+	_role = "host"
+	_rejoin = 0
+	for k in _members: # 切れていた間の分で、参加者を追い出さない
+		_members[k].seen = _clock
+	_subscribe(["r/%s/h" % _room])
+	_members_changed()
+	message.emit({"t": "rehosted"})
 
 func _tick(delta: float) -> void:
 	_ping += delta

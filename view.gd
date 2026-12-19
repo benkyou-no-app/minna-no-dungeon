@@ -102,9 +102,11 @@ var tile_images := {}
 var font: Font
 
 func _ready() -> void:
-	font = SystemFont.new()
-	font.font_names = PackedStringArray(["Yu Gothic UI", "Meiryo", "sans-serif"])
-	font.font_weight = 700
+	# ブラウザ版には PC の日本語フォントがないので、同梱のフォントを使う
+	var bold := FontVariation.new()
+	bold.base_font = load("res://assets/font/NotoSansJP.ttf")
+	bold.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): 650}
+	font = bold
 	var dark := CanvasModulate.new()
 	dark.color = Color(0.56, 0.53, 0.68)
 	add_child(dark)

@@ -268,6 +268,8 @@ func show_list() -> void:
 	_request({"t": "list"})
 
 func _join(code: String) -> void:
+	if status_label:
+		status_label.text = "参加しています…"
 	_request({"t": "join", "room": code, "pname": pname, "cls": cls, "password": join_password})
 
 func _fill_list(rooms: Array) -> void:
@@ -427,6 +429,8 @@ func _on_message(m: Dictionary) -> void:
 				hud.say(line)
 		"reconnecting":
 			_say("接続が切れました。再接続しています…")
+		"rehosted":
+			_say("再接続しました")
 		"reconnected":
 			my_id = int(m.you)
 			view.my_id = my_id
